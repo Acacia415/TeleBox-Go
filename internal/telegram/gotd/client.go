@@ -444,17 +444,17 @@ func (c *Client) forwardMessages(
 }
 
 func (c *Client) resolveInputPeer(ctx context.Context, chatID int64) (tg.InputPeerClass, error) {
-	resolved, err := c.peers.ResolveTDLibID(ctx, constant.TDLibPeerID(chatID))
-	if err == nil {
-		return resolved.InputPeer(), nil
-	}
-
 	c.mu.RLock()
 	cachedPeer, cached := c.peerCache[chatID]
 	c.mu.RUnlock()
 	if cached {
 		return cachedPeer, nil
 	}
+	resolved, err := c.peers.ResolveTDLibID(ctx, constant.TDLibPeerID(chatID))
+	if err == nil {
+		return resolved.InputPeer(), nil
+	}
+
 	return nil, fmt.Errorf("%w: chat_id=%d: %v", teleboxtelegram.ErrPeerNotResolved, chatID, err)
 }
 
@@ -509,6 +509,7 @@ func (c *Client) handleMessage(
 	}
 
 	c.cacheEntities(entities)
+	c.cacheMessageAuthors(inputPeer, []tg.MessageClass{raw})
 	c.mu.Lock()
 	c.peerCache[chatID] = inputPeer
 	handler := c.handler
@@ -526,10 +527,20 @@ func (c *Client) handleMessage(
 func (c *Client) cacheEntities(entities tg.Entities) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.peerCache == nil {
+		c.peerCache = make(map[int64]tg.InputPeerClass)
+	}
 	for id, user := range entities.Users {
+		if user.Min || (!user.Self && user.AccessHash == 0) {
+			continue
+		}
 		var peerID constant.TDLibPeerID
 		peerID.User(id)
-		c.peerCache[int64(peerID)] = user.AsInputPeer()
+		if user.Self {
+			c.peerCache[int64(peerID)] = &tg.InputPeerSelf{}
+		} else {
+			c.peerCache[int64(peerID)] = &tg.InputPeerUser{UserID: id, AccessHash: user.AccessHash}
+		}
 	}
 	for id, chat := range entities.Chats {
 		var peerID constant.TDLibPeerID
@@ -537,9 +548,12 @@ func (c *Client) cacheEntities(entities tg.Entities) {
 		c.peerCache[int64(peerID)] = chat.AsInputPeer()
 	}
 	for id, channel := range entities.Channels {
+		if channel.Min || channel.AccessHash == 0 {
+			continue
+		}
 		var peerID constant.TDLibPeerID
 		peerID.Channel(id)
-		c.peerCache[int64(peerID)] = channel.AsInputPeer()
+		c.peerCache[int64(peerID)] = &tg.InputPeerChannel{ChannelID: id, AccessHash: channel.AccessHash}
 	}
 }
 

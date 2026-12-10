@@ -75,11 +75,11 @@ func (c *Client) GetHistory(
 	if err != nil {
 		return nil, fmt.Errorf("get history: %w", err)
 	}
-	modified, ok := result.AsModified()
-	if !ok {
-		return nil, nil
+	messages, err := c.cacheMessageBatch(ctx, peer, result)
+	if err != nil {
+		return nil, fmt.Errorf("cache history peers: %w", err)
 	}
-	return stableHistory(modified.GetMessages(), request.ChatID, c.selfID), nil
+	return stableHistory(messages, request.ChatID, c.selfID), nil
 }
 
 func stableHistory(

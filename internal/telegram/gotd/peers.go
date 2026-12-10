@@ -75,12 +75,19 @@ func (c *Client) cachedInputUser(userID int64) (tg.InputUserClass, bool) {
 	}
 	switch value := peer.(type) {
 	case *tg.InputPeerUser:
+		if value.AccessHash == 0 {
+			return nil, false
+		}
 		return &tg.InputUser{
 			UserID:     value.UserID,
 			AccessHash: value.AccessHash,
 		}, true
 	case *tg.InputPeerSelf:
 		return &tg.InputUserSelf{}, true
+	case *tg.InputPeerUserFromMessage:
+		return &tg.InputUserFromMessage{
+			Peer: value.Peer, MsgID: value.MsgID, UserID: value.UserID,
+		}, true
 	default:
 		return nil, false
 	}

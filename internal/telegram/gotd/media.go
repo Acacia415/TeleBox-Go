@@ -15,7 +15,6 @@ import (
 	"github.com/gotd/td/telegram/message/styling"
 	"github.com/gotd/td/telegram/message/unpack"
 	gotdpeers "github.com/gotd/td/telegram/peers"
-	"github.com/gotd/td/telegram/query"
 	"github.com/gotd/td/tg"
 
 	teleboxtelegram "github.com/Acacia415/TeleBox-Go/internal/telegram"
@@ -357,7 +356,7 @@ func (c *Client) DownloadProfilePhoto(
 	if !ready {
 		return teleboxtelegram.ErrTransportUnavailable
 	}
-	resolved, err := c.peers.ResolveTDLibID(ctx, constant.TDLibPeerID(peerID))
+	resolved, err := c.resolveProfilePhotoPeer(ctx, peerID)
 	if err != nil {
 		return fmt.Errorf("resolve profile photo peer: %w", err)
 	}
@@ -392,6 +391,15 @@ func (c *Client) DownloadProfilePhoto(
 		return fmt.Errorf("download profile photo: %w", err)
 	}
 	return nil
+}
+
+func (c *Client) resolveProfilePhotoPeer(ctx context.Context, peerID int64) (gotdpeers.Peer, error) {
+	if peerID > 0 {
+		if input, ok := c.cachedInputUser(peerID); ok {
+			return c.peers.GetUser(ctx, input)
+		}
+	}
+	return c.peers.ResolveTDLibID(ctx, constant.TDLibPeerID(peerID))
 }
 
 type profilePhotoSource interface {
@@ -441,7 +449,7 @@ func (c *Client) getRawMessages(ctx context.Context, chatID int64, ids []int) ([
 	if err != nil {
 		return nil, err
 	}
-	messages, err := query.Messages(c.raw.API()).GetMessages(ctx, peer, ids...)
+	messages, err := c.readMessageBatch(ctx, peer, ids)
 	if err != nil {
 		return nil, fmt.Errorf("get messages: %w", err)
 	}
