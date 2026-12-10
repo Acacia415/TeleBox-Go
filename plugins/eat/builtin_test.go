@@ -3,6 +3,7 @@ package eat
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -24,13 +25,14 @@ import (
 
 type builtinTestTelegram struct {
 	telegram.Client
-	avatars map[int64][]byte
-	media   []byte
-	photos  []int64
-	notices []string
-	uploads []telegram.Upload
-	images  []image.Image
-	deleted []int
+	avatars     map[int64][]byte
+	photoErrors map[int64]error
+	media       []byte
+	photos      []int64
+	notices     []string
+	uploads     []telegram.Upload
+	images      []image.Image
+	deleted     []int
 }
 
 func (c *builtinTestTelegram) ReplyText(
@@ -59,6 +61,9 @@ func (c *builtinTestTelegram) DownloadProfilePhoto(
 	_ context.Context, userID int64, destination io.Writer,
 ) error {
 	c.photos = append(c.photos, userID)
+	if err := c.photoErrors[userID]; err != nil {
+		return err
+	}
 	_, err := destination.Write(c.avatars[userID])
 	return err
 }
@@ -169,6 +174,92 @@ func TestBuiltinKJGeneratesWithoutRemoteConfig(t *testing.T) {
 			}
 			if !slices.Contains(client.photos, 1) || (!useMedia && !slices.Contains(client.photos, 2)) {
 				t.Fatalf("avatar users = %v", client.photos)
+			}
+		})
+	}
+}
+
+func TestBuiltinKJRecoversAfterWorkDirectoryCleanup(t *testing.T) {
+	for _, state := range []string{"existing", "removed", "parent removed", "replaced by file"} {
+		t.Run(state, func(t *testing.T) {
+			avatar := solidAvatar(t, color.NRGBA{R: 255, A: 255})
+			client := &builtinTestTelegram{avatars: map[int64][]byte{1: avatar, 2: avatar}}
+			root := t.TempDir()
+			p := New(service.Container{AssetsDir: root, Telegram: client})
+			p.workDir = filepath.Join(root, "runtime", "eat")
+			ctx := context.Background()
+			if err := p.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if state != "existing" {
+				if err := os.Remove(p.workDir); err != nil {
+					t.Fatal(err)
+				}
+				if state == "parent removed" {
+					if err := os.Remove(filepath.Dir(p.workDir)); err != nil {
+						t.Fatal(err)
+					}
+				} else if state == "replaced by file" {
+					if err := os.WriteFile(p.workDir, []byte("keep"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := p.handle(ctx, command.Request{
+				Args: []string{"kj"}, Prefix: "-",
+				Message: telegram.Message{ID: 7, ChatID: 4, SenderID: 1, ReplyToID: 5},
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+			if state == "replaced by file" {
+				if len(client.uploads) != 0 || len(client.notices) != 2 ||
+					!strings.HasPrefix(client.notices[1], "❌ 创建输出目录失败：") {
+					t.Fatalf("uploads = %v, notices = %v", client.uploads, client.notices)
+				}
+				if data, err := os.ReadFile(p.workDir); err != nil || string(data) != "keep" {
+					t.Fatalf("existing file changed: %q, %v", data, err)
+				}
+				return
+			}
+			if len(client.uploads) != 1 {
+				t.Fatalf("uploads = %v, notices = %v", client.uploads, client.notices)
+			}
+			if entries, err := os.ReadDir(p.workDir); err != nil || len(entries) != 0 {
+				t.Fatalf("work directory not cleaned: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestBuiltinKJExplainsUnavailableAvatars(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		missingUser int64
+		want        string
+	}{
+		{name: "target", missingUser: 2, want: "对方的可用头像"},
+		{name: "self", missingUser: 1, want: "当前账号的可用头像"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			avatar := solidAvatar(t, color.NRGBA{R: 255, A: 255})
+			client := &builtinTestTelegram{
+				avatars: map[int64][]byte{1: avatar, 2: avatar},
+				photoErrors: map[int64]error{
+					test.missingUser: fmt.Errorf("profile download: %w", telegram.ErrMediaNotFound),
+				},
+			}
+			p := New(service.Container{Telegram: client})
+			if err := p.handle(context.Background(), command.Request{
+				Args: []string{"kj"}, Prefix: "-",
+				Message: telegram.Message{ID: 7, ChatID: 4, SenderID: 1, ReplyToID: 5},
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+			if len(client.uploads) != 0 || len(client.notices) != 2 || !strings.Contains(client.notices[1], test.want) {
+				t.Fatalf("uploads = %v, notices = %v", client.uploads, client.notices)
+			}
+			if test.name == "target" && !strings.Contains(client.notices[1], "-eat2 <模板名>") {
+				t.Fatalf("missing image alternative: %s", client.notices[1])
 			}
 		})
 	}

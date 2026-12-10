@@ -362,34 +362,64 @@ func (c *Client) DownloadProfilePhoto(
 		return fmt.Errorf("resolve profile photo peer: %w", err)
 	}
 	var (
-		photo *tg.Photo
-		ok    bool
+		source         profilePhotoSource
+		currentPhotoID int64
 	)
 	switch value := resolved.(type) {
 	case gotdpeers.User:
-		photo, ok, err = value.Photo(ctx)
+		source = value
+		if photo, ok := value.Raw().Photo.(*tg.UserProfilePhoto); ok {
+			currentPhotoID = photo.PhotoID
+		}
 	case gotdpeers.Chat:
-		photo, ok, err = value.Photo(ctx)
+		source = value
+		if photo, ok := value.Raw().Photo.(*tg.ChatPhoto); ok {
+			currentPhotoID = photo.PhotoID
+		}
 	case gotdpeers.Channel:
-		photo, ok, err = value.Photo(ctx)
+		source = value
+		if photo, ok := value.Raw().Photo.(*tg.ChatPhoto); ok {
+			currentPhotoID = photo.PhotoID
+		}
 	default:
 		return teleboxtelegram.ErrMediaNotFound
 	}
+	location, err := profilePhotoLocation(ctx, source, currentPhotoID)
 	if err != nil {
-		return fmt.Errorf("get profile photo: %w", err)
+		return err
 	}
-	if !ok {
-		return teleboxtelegram.ErrMediaNotFound
-	}
-	thumbType, _, _, _ := largestPhotoSize(photo.Sizes)
-	if thumbType == "" {
-		return teleboxtelegram.ErrMediaNotFound
-	}
-	if _, err := c.raw.Download(photo.AsInputPhotoFileLocation(thumbType)).
-		Stream(ctx, output); err != nil {
+	if _, err := c.raw.Download(location).Stream(ctx, output); err != nil {
 		return fmt.Errorf("download profile photo: %w", err)
 	}
 	return nil
+}
+
+type profilePhotoSource interface {
+	InputPeer() tg.InputPeerClass
+	Photo(context.Context) (*tg.Photo, bool, error)
+}
+
+func profilePhotoLocation(
+	ctx context.Context, source profilePhotoSource, currentPhotoID int64,
+) (tg.InputFileLocationClass, error) {
+	photo, ok, err := source.Photo(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get profile photo: %w", err)
+	}
+	if ok && photo != nil {
+		thumbType, _, _, _ := largestPhotoSize(photo.Sizes)
+		if thumbType != "" {
+			return photo.AsInputPhotoFileLocation(thumbType), nil
+		}
+	}
+	// A visible profile photo can exist even when the photo history is empty.
+	// Download that photo through its peer location rather than treating it as absent.
+	if currentPhotoID != 0 {
+		return &tg.InputPeerPhotoFileLocation{
+			Big: true, Peer: source.InputPeer(), PhotoID: currentPhotoID,
+		}, nil
+	}
+	return nil, teleboxtelegram.ErrMediaNotFound
 }
 
 func (c *Client) getRawMessages(ctx context.Context, chatID int64, ids []int) ([]tg.MessageClass, error) {

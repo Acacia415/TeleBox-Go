@@ -106,7 +106,7 @@ func New(services service.Container) *Plugin {
 func (p *Plugin) Metadata() plugin.Metadata {
 	return plugin.Metadata{
 		Name:        "eat",
-		Version:     "0.3.10",
+		Version:     "0.3.11",
 		Description: "使用头像或回复图片制作静态表情",
 	}
 }
@@ -298,7 +298,7 @@ func (p *Plugin) diagnose(
 	}
 	files["00-report.txt"] = []byte(report.String())
 
-	jobDir, err := os.MkdirTemp(p.workDir, "diagnostic-*")
+	jobDir, err := p.newWorkDir("diagnostic-*")
 	if err != nil {
 		return p.respond(ctx, request, "❌ 创建诊断目录失败："+err.Error())
 	}
@@ -583,6 +583,11 @@ func (p *Plugin) generate(
 	replied := messages[0]
 	youImage, err := p.youImage(ctx, request, replied, useMedia)
 	if err != nil {
+		if !useMedia && errors.Is(err, telegram.ErrMediaNotFound) {
+			return p.respond(ctx, request,
+				"❌ 未获取到对方的可用头像，可能未设置或当前账号不可见。可回复图片后使用 "+
+					request.Prefix+"eat2 <模板名>。")
+		}
 		return p.respond(ctx, request, "❌ 获取目标头像失败："+err.Error())
 	}
 	var meImage image.Image
@@ -597,6 +602,9 @@ func (p *Plugin) generate(
 		}
 		meImage, err = p.profileImage(ctx, userID)
 		if err != nil {
+			if errors.Is(err, telegram.ErrMediaNotFound) {
+				return p.respond(ctx, request, "❌ 未获取到当前账号的可用头像，请确认已设置头像且可以正常查看。")
+			}
 			return p.respond(ctx, request, "❌ 获取当前账号头像失败："+err.Error())
 		}
 	}
@@ -626,7 +634,7 @@ func (p *Plugin) generate(
 	}
 	result = fitWithin(result, 512, 512)
 
-	jobDir, err := os.MkdirTemp(p.workDir, "job-*")
+	jobDir, err := p.newWorkDir("job-*")
 	if err != nil {
 		return p.respond(ctx, request, "❌ 创建输出目录失败："+err.Error())
 	}
@@ -845,7 +853,7 @@ func (p *Plugin) videoFirstFrame(ctx context.Context, data []byte) (image.Image,
 	if _, err := p.services.Tools.LookPath("ffmpeg"); err != nil {
 		return nil, errors.New("未找到 FFmpeg")
 	}
-	jobDir, err := os.MkdirTemp(p.workDir, "first-frame-*")
+	jobDir, err := p.newWorkDir("first-frame-*")
 	if err != nil {
 		return nil, err
 	}
@@ -893,6 +901,14 @@ func usesFFmpegFirstFrame(media telegram.Media) bool {
 	mimeType := strings.ToLower(strings.TrimSpace(media.MIMEType))
 	fileName := strings.ToLower(strings.TrimSpace(media.FileName))
 	return mimeType == "video/webm" || strings.HasSuffix(fileName, ".webm")
+}
+
+func (p *Plugin) newWorkDir(pattern string) (string, error) {
+	// System cleanup may remove the temporary root while this plugin is running.
+	if err := os.MkdirAll(p.workDir, 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(p.workDir, pattern)
 }
 
 func (p *Plugin) profileImage(ctx context.Context, userID int64) (image.Image, error) {
