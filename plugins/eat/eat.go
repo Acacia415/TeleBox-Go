@@ -70,6 +70,10 @@ type entry struct {
 	Stamp *stamp `json:"stamp"`
 }
 
+func (e entry) needsTarget() bool {
+	return e.You != nil || e.Stamp != nil
+}
+
 type configDocument struct {
 	Resources map[string]entry `json:"resources"`
 }
@@ -106,7 +110,7 @@ func New(services service.Container) *Plugin {
 func (p *Plugin) Metadata() plugin.Metadata {
 	return plugin.Metadata{
 		Name:        "eat",
-		Version:     "0.3.11",
+		Version:     "0.3.12",
 		Description: "使用头像或回复图片制作静态表情",
 	}
 }
@@ -188,18 +192,22 @@ func (p *Plugin) handle(
 	}
 	// Bundled templates can render immediately, even without a remote config.
 	selected, ok := builtinEntries()[key]
-	if !ok || request.Message.ReplyToID == 0 {
+	if !ok || (request.Message.ReplyToID == 0 && selected.needsTarget()) {
 		if err := p.ensureConfig(ctx); err != nil {
 			return p.respond(ctx, request, "❌ 加载表情配置失败："+err.Error())
 		}
 		if request.Message.ReplyToID == 0 {
-			return p.respond(ctx, request, p.listText(request.Prefix))
+			selected, ok = p.cfg.Entries[key]
+			if !ok || selected.needsTarget() {
+				return p.respond(ctx, request, p.listText(request.Prefix))
+			}
+		} else {
+			if key == "" {
+				keys := sortedKeys(p.cfg.Entries)
+				key = keys[rand.IntN(len(keys))]
+			}
+			selected, ok = p.cfg.Entries[key]
 		}
-		if key == "" {
-			keys := sortedKeys(p.cfg.Entries)
-			key = keys[rand.IntN(len(keys))]
-		}
-		selected, ok = p.cfg.Entries[key]
 	}
 	if !ok {
 		if diagnostic {
@@ -574,21 +582,24 @@ func (p *Plugin) generate(
 	if err := p.respond(ctx, request, "⏳ 正在制作「"+selected.Name+"」…"); err != nil {
 		return err
 	}
-	messages, err := p.services.Telegram.GetMessages(
-		ctx, request.Message.ChatID, []int{request.Message.ReplyToID},
-	)
-	if err != nil || len(messages) == 0 {
-		return p.respond(ctx, request, "❌ 无法读取回复消息")
-	}
-	replied := messages[0]
-	youImage, err := p.youImage(ctx, request, replied, useMedia)
-	if err != nil {
-		if !useMedia && errors.Is(err, telegram.ErrMediaNotFound) {
-			return p.respond(ctx, request,
-				"❌ 未获取到对方的可用头像，可能未设置或当前账号不可见。可回复图片后使用 "+
-					request.Prefix+"eat2 <模板名>。")
+	var youImage image.Image
+	var err error
+	if selected.needsTarget() {
+		messages, readErr := p.services.Telegram.GetMessages(
+			ctx, request.Message.ChatID, []int{request.Message.ReplyToID},
+		)
+		if readErr != nil || len(messages) == 0 {
+			return p.respond(ctx, request, "❌ 无法读取回复消息")
 		}
-		return p.respond(ctx, request, "❌ 获取目标头像失败："+err.Error())
+		youImage, err = p.youImage(ctx, request, messages[0], useMedia)
+		if err != nil {
+			if !useMedia && errors.Is(err, telegram.ErrMediaNotFound) {
+				return p.respond(ctx, request,
+					"❌ 未获取到对方的可用头像，可能未设置或当前账号不可见。可回复图片后使用 "+
+						request.Prefix+"eat2 <模板名>。")
+			}
+			return p.respond(ctx, request, "❌ 获取目标头像失败："+err.Error())
+		}
 	}
 	var meImage image.Image
 	if selected.Me != nil {
@@ -1458,6 +1469,7 @@ const eatGuideHTML = `<b>静态表情</b>
 <code>{{prefix}}eat</code>  查看模板列表
 回复用户消息后发送 <code>{{prefix}}eat &lt;模板名&gt;</code>
 <code>{{prefix}}eat kj</code>  看剑：左侧使用自己的头像，右侧使用被回复者头像
+<code>{{prefix}}eat jx</code>  缴械：只使用自己的头像，无需回复消息
 模板名留空时随机选择
 
 <b>使用图片</b>

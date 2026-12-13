@@ -9,6 +9,14 @@ var builtinAssets embed.FS
 // cannot remove them. Coordinates refer to the original 512x512 canvas.
 func builtinEntries() map[string]entry {
 	return map[string]entry{
+		"jx": {
+			Name: "缴械",
+			URL:  "builtin/jiaoxie.png",
+			Me: &role{
+				X: 273, Y: 36,
+				Mask: "builtin/maskjx-me.png",
+			},
+		},
 		"kj": {
 			Name: "看剑！偷袭",
 			URL:  "builtin/kanjian.png",

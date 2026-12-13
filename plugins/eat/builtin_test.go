@@ -302,8 +302,9 @@ func TestBuiltinKJSurvivesConfigRefreshAndClear(t *testing.T) {
 	if err := p.handle(ctx, request, false); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.cfg.Entries) != 2 || p.cfg.Entries["remote"].Name != "远程模板" ||
-		p.cfg.Entries["kj"].URL != "builtin/kanjian.png" {
+	if len(p.cfg.Entries) != 3 || p.cfg.Entries["remote"].Name != "远程模板" ||
+		p.cfg.Entries["kj"].URL != "builtin/kanjian.png" ||
+		p.cfg.Entries["jx"].URL != "builtin/jiaoxie.png" {
 		t.Fatalf("refreshed catalog = %+v", p.cfg.Entries)
 	}
 	if !strings.Contains(p.listText("-"), "kj - 看剑！偷袭") {
